@@ -43,6 +43,15 @@ dsh --profile <profile> --port <port>            # start it (there is no `dsh we
 - One test case, one assertion theme. Arrange–act–assert. Tolerate Windows `EPERM` on temp cleanup.
 - Do not build fixtures with `node:sqlite` write hooks; inject dependencies instead.
 
+### 变更分级工作流（specs/，v2.9.101 起——章程见 specs/README.md）
+
+所有**代码行为变更**按级别走流程，`test/spec-process.test.js` 在 CI 拦截违规（只查 HEAD）：
+
+- **`fix:`**（行为修复）→ 提交必须含回归测试改动（先红后绿）；确实无法测的用 `skip-test:` 前缀并写明原因。
+- **`feat:`**（新功能）→ 提交信息带 `[spec NNN]`，且 `specs/NNN-*/proposal.md` **先落盘、经业主批准后**再动代码（L3 另需实施设计节）。豁免用 `skip-spec:` 前缀（显式豁免，事后不补）。
+- `docs:` `chore:` `release:` `test:` `ci:` 不检查。
+- proposal 允许 5 行起步、起草上限 30 分钟——分级表、模板与豁免条款见 `specs/README.md`；规范细节归 `docs/SPEC.md`，流程纪律归本节。
+
 ## 4. Documentation is part of the change
 
 - New/changed functional behaviour → update the changelog header of `docs/SPEC.md`.
