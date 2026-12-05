@@ -13,6 +13,7 @@ const os = require_('node:os')
 const { fileURLToPath } = require_('node:url')
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const { sendJSON } = require_('../lib/router')
+const store = require_('../lib/store')
 const instanceLock = require_('../lib/instanceLock')
 const pkg = require_('../package.json')
 const { buildApp } = require_('../test/helpers/appAssembler.js')
@@ -26,7 +27,8 @@ export const name = 'fde-console'
 export const inject = ['webServer', 'timer']
 
 // 接管切换（WP6）：插件数据/配置落点 = <DSH_HOME>/fde-console/（env 优先，缺省 ~/.dsh）。
-// 首启无 config 时生成默认模板（webDir 指向插件包自带 web——资产随代码走，base 只放用户数据）。
+// 首启无 config 时生成默认模板（webDir 指向插件包自带 web——资产随代码走，base 只放用户数据）；
+// 已有 config 的 webDir 失效时由 healWebDir 纠正。
 function resolveBaseConfig() {
   const home = process.env.DSH_HOME && process.env.DSH_HOME.trim() !== '' ? process.env.DSH_HOME : path.join(os.homedir(), '.dsh')
   const base = path.join(home, 'fde-console')
@@ -40,6 +42,31 @@ function resolveBaseConfig() {
   return { configPath, configDir: base }
 }
 
+/**
+ * v2.9.102 前端目录自愈：config.webDir 是首启时落盘的绝对路径，插件换位置后会继续指向旧目录
+ * （本地 link: 安装改成 npm 包、profile 目录迁移）。旧目录还在时没有任何报错，只是新后端一直
+ * 出旧前端（实测：2.9.101 后端 + 2.9.68 前端，调研页文件 404）。插件态前端只认当前包自带的 web/：
+ * 运行期一律改用；磁盘值同步纠正（设置页读的是磁盘值，也免得每次启动纠正一遍）；写回失败不影响运行。
+ */
+function healWebDir(app, configPath, pkgWebDir) {
+  if (path.resolve(String(app.ctx.webDir)) === path.resolve(pkgWebDir)) return
+  const stale = app.ctx.webDir
+  app.ctx.webDir = pkgWebDir
+  app.config.webDir = pkgWebDir
+  let persisted = false
+  try {
+    const raw = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      raw.webDir = pkgWebDir
+      store.writeJSON(configPath, raw)
+      persisted = true
+    }
+  } catch (e) {
+    console.log(`[fde-console] webDir 写回 config.json 失败（本次运行仍用包内前端）：${e.message}`)
+  }
+  console.log(`[fde-console] 配置的 webDir 不属于当前插件包，已改用自带前端：${stale} → ${pkgWebDir}${persisted ? '' : '（未写回配置）'}`)
+}
+
 export function apply(ctx) {
   // 装配（不监听、不自动轮询）：接管切换——config/数据取 <DSH_HOME>/fde-console/（WP5 迁移落点）
   const { configPath, configDir } = resolveBaseConfig()
@@ -49,6 +76,8 @@ export function apply(ctx) {
   const llm = typeof ctx.get === 'function' ? ctx.get('llm') : null
   const agentDefaultModel = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : null
   const app = buildApp({ poller: 'manual', configPath, configDir, llm, agentDefaultModel })
+  // v2.9.102：前端资产随插件包走，不信任配置里首启落盘的 webDir（见 healWebDir）
+  healWebDir(app, configPath, path.join(__dirname, '..', 'web'))
 
   // v2.9.43 单实例登记：同 base 目录若还有别的存活实例，启动就吼一声（不硬拦——拒绝启动会连带
   // 把整个 DSH 拖下水）。v2.9.25 的教训是「两个实例共享 data/，旧代码每 60s 写脏」。

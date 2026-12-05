@@ -143,7 +143,7 @@ export function apply(ctx) {
 ### 2.4 路径与数据落点
 
 - 落点【实测·P7 已定】：环境变量名 = `DSH_HOME`（dsh-home-paths `DSH_HOME_ENV`）；本机**实路径 = `C:\Users\<you>\.dsh`**（env 未设时默认 `~/.dsh`，fde-dev profile 实测落在该目录下；进程内 `process.env.DSH_HOME` 为 null 是正常态）。故 `<base> = C:\Users\<you>\.dsh\fde-console\`，数据=`<base>/data`；每人一份 DSH ⇒ 天然一人一份数据。不推荐 profile 目录内：pnpm workspace 重装/清理风险。另实测：`DSH_WEB_URL` 不在 DSH 进程 env（是经 shellEnv 注入子 shell 的变量）；canonical URL 以 `dsh web: http://127.0.0.1:<port>` 打印为准。
-- 实现：config.json 的 `dataDir`/`webDir` 写绝对路径（store.js L186 已校验【证】）；config.json/agents.json/members.json 落 `<base>/`；插件首启无 config 则生成默认模板
+- 实现：config.json 的 `dataDir`/`webDir` 写绝对路径（store.js L186 已校验【证】）；config.json/agents.json/members.json 落 `<base>/`；插件首启无 config 则生成默认模板。v2.9.102 起插件态 `webDir` 运行期恒为当前插件包自带的 `web/`：配置值与包内目录不一致（本地 `link:` 安装换成 npm 包、profile 目录迁移）时启动即纠正并写回 config.json、留一条日志（`plugin/index.mjs` `healWebDir`，回归测试在 `test/adapter.test.js`）
 - 迁移：`scripts/migrate-data.js`（零依赖、幂等）：拷 repo `data/`→`<base>/data`，拷 agents.json/members.json→`<base>/`；config 合并时删 host/port 键、重写 dataDir/webDir；已存在则跳过并报告
 - 同步字段预留：members 条目与任务对象加注释位 `"_sync": {"enabled": false, "peer": null}`——只注明、不实现、不参与校验
 

@@ -305,3 +305,123 @@ test('apply dispose：宿主 dispose 后路由注销、app 收尾不抛', async 
   for (const cb of disposeCbs) cb(); // 宿主销毁插件
   assert.strictEqual(routes.length, 0, '路由已全部注销');
 });
+
+// ---------- v2.9.102 回归：插件态前端目录自愈 ----------
+// config.webDir 是首启时落盘的绝对路径。插件换位置后（本地 link: 安装改成 npm 包、profile 目录迁移），
+// 旧目录若还在，新后端会一直出旧前端且日志无任何报错（实测：2.9.101 后端 + 2.9.68 前端，调研页文件 404）。
+
+const { pluginDefaultConfig } = require('../scripts/migrate-data');
+const PKG_WEB = path.join(ROOT, 'web');
+const HEAL_MARK = '不属于当前插件包';
+
+/** 独立的临时 DSH_HOME（本组用例要预置配置，不能沿用文件级共享的那份）；restore 还原 env 并清理 */
+function seedHome() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fde-webdir-'));
+  const prev = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  const configDir = path.join(home, 'fde-console');
+  fs.mkdirSync(configDir, { recursive: true });
+  return {
+    home,
+    configDir,
+    configPath: path.join(configDir, 'config.json'),
+    restore() {
+      if (prev === undefined) delete process.env.DSH_HOME;
+      else process.env.DSH_HOME = prev;
+      try {
+        fs.rmSync(home, { recursive: true, force: true });
+      } catch (e) {
+        /* Windows 临时目录 EPERM 容错 */
+      }
+    },
+  };
+}
+
+/** 与首启同形地写一份配置：dataDir/webDir 为绝对路径，webDir 指向 given */
+function writeFirstStartConfig(configPath, configDir, webDir) {
+  fs.writeFileSync(configPath, JSON.stringify(pluginDefaultConfig(configDir, webDir), null, 2));
+}
+
+async function applyAndCollect(capture) {
+  const plugin = await import(pathToFileURL(path.join(ROOT, 'plugin', 'index.mjs')).href);
+  const host = makeMockCtx();
+  const orig = console.log;
+  console.log = (...a) => capture.push(a.join(' '));
+  try {
+    plugin.apply(host.ctx);
+  } finally {
+    console.log = orig;
+  }
+  return host;
+}
+
+test('apply：config.webDir 指向包外旧目录时，/fde 出的是当前插件包自带的前端', async () => {
+  const seeded = seedHome();
+  try {
+    const staleWeb = path.join(seeded.home, 'old-linked-web'); // 旧 link: 目标里的 web/，仍存在
+    fs.mkdirSync(staleWeb, { recursive: true });
+    fs.writeFileSync(path.join(staleWeb, 'index.html'), '<!doctype html><title>stale frontend</title>');
+    writeFirstStartConfig(seeded.configPath, seeded.configDir, staleWeb);
+
+    const { routes, disposeCbs } = await applyAndCollect([]);
+    try {
+      const page = await hit(routes.find((r) => r.path === '/fde'), 'GET', '/fde/index.html');
+      assert.strictEqual(page.status, 200);
+      assert.strictEqual(
+        page.text,
+        fs.readFileSync(path.join(PKG_WEB, 'index.html'), 'utf8'),
+        '出的是插件包 web/index.html，不是旧目录里的那份'
+      );
+    } finally {
+      for (const cb of disposeCbs) cb();
+    }
+  } finally {
+    seeded.restore();
+  }
+});
+
+test('apply：webDir 纠正后写回 config.json（其余键原样）并留一条日志', async () => {
+  const seeded = seedHome();
+  try {
+    const staleWeb = path.join(seeded.home, 'old-linked-web');
+    writeFirstStartConfig(seeded.configPath, seeded.configDir, staleWeb);
+    const before = JSON.parse(fs.readFileSync(seeded.configPath, 'utf8'));
+
+    const logs = [];
+    const { disposeCbs } = await applyAndCollect(logs);
+    try {
+      const after = JSON.parse(fs.readFileSync(seeded.configPath, 'utf8'));
+      assert.strictEqual(after.webDir, PKG_WEB, '磁盘上的 webDir 已纠正为插件包目录');
+      assert.deepStrictEqual({ ...after, webDir: before.webDir }, before, '除 webDir 外配置不变');
+      assert.strictEqual(logs.filter((l) => l.includes(HEAL_MARK)).length, 1, '纠正留痕：恰好一条日志');
+      assert.ok(logs.some((l) => l.includes(HEAL_MARK) && l.includes(staleWeb)), '日志写明旧目录');
+    } finally {
+      for (const cb of disposeCbs) cb();
+    }
+  } finally {
+    seeded.restore();
+  }
+});
+
+test('apply：webDir 本就是插件包目录的常规安装，启动不改写 config.json、不产生纠正日志', async () => {
+  const seeded = seedHome();
+  try {
+    // 首启：无配置 → 插件生成默认模板（webDir = 包内 web/）
+    const first = await applyAndCollect([]);
+    for (const cb of first.disposeCbs) cb();
+    const bytes = fs.readFileSync(seeded.configPath);
+    assert.strictEqual(JSON.parse(bytes.toString('utf8')).webDir, PKG_WEB, '前提：首启模板的 webDir 即包内目录');
+
+    // 二次启动：配置文件逐字节不变
+    const logs = [];
+    const second = await applyAndCollect(logs);
+    try {
+      assert.ok(fs.readFileSync(seeded.configPath).equals(bytes), 'config.json 未被改写');
+      assert.ok(!logs.some((l) => l.includes(HEAL_MARK)), '无纠正日志');
+    } finally {
+      for (const cb of second.disposeCbs) cb();
+    }
+  } finally {
+    seeded.restore();
+  }
+});
